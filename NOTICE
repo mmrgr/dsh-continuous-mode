@@ -1,0 +1,15 @@
+# NOTICE
+
+This repository contains modifications and new modules (v2.0–v4.2.0) authored by `mmrgr` and licensed under the **MIT + No Capture License (MITNC-1.1)** (`SPDX-License-Identifier: LicenseRef-MITNC-1.1`). See [LICENSE](./LICENSE).
+
+The upstream base project and bundled companion retain their original MIT Licenses:
+
+1. **Upstream Base Project**: `KaFuuChino2006/dsh-continuous-mode` (commit `1d2a25d`)
+   - Copyright (c) 2026 KaFuuChino2006
+   - Licensed under the MIT License.
+
+2. **Bundled Companion Source**: `contrib/dsh-task-reliability/`
+   - See `contrib/dsh-task-reliability/LICENSE` and `contrib/dsh-task-reliability/LOCAL-PATCH.md`.
+   - Licensed under the MIT License.
+
+3. **License Reference**: Official MITNC-1.1 text from `the-shop/mitnc`.

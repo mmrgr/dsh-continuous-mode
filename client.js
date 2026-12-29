@@ -1067,6 +1067,9 @@ window.__ModuleLoader__.load({
         off: '持续模式',
         on: '持续中',
         audit: '打磨中',
+        resultPass:'复核已通过', resultStop:'复核未通过', resultBudget:'已达预算上限',
+        retryAudit: '复核暂停',
+        retryAuditHint: '尚未通过验收 · 点继续重试',
         menuOff: '持续模式',
         menuWork: '持续',
         menuAudit: '打磨中',
@@ -1081,7 +1084,7 @@ window.__ModuleLoader__.load({
         effortOff: '关闭思考',
         triggerWork: '持续',
         triggerAudit: '打磨',
-        offTitle: '开启持续模式：由 AI 自己理解任务并设定目标，以更高推理档位持续完善，再独立复查打磨。也可以直接拖动开关',
+        offTitle: '开启持续模式：由 AI 自己理解任务并设定目标，按证据推进，遇到循环可暂停，最后独立复核。也可以直接拖动开关',
         onTitle: '持续模式已开启（深度工作）：自动续跑直到工作目标完成，然后继续进入独立复查与打磨阶段。点击可关闭并暂停当前目标',
         auditTitle: '持续模式已开启（独立复查与打磨）：对已完成的结果继续查漏补缺、修正细节并验证，直到没有值得继续改进的实质问题。点击可关闭并暂停',
         waitingTitle: '持续模式已开启：等待 AI 理解你的任务并自行设定目标；普通闲聊或局部追问不会自动变成目标',
@@ -1104,6 +1107,9 @@ window.__ModuleLoader__.load({
         off: 'Continuous',
         on: 'Continuous on',
         audit: 'Polish pass',
+        resultPass:'Review passed', resultStop:'Not verified', resultBudget:'Budget reached',
+        retryAudit: 'Review paused',
+        retryAuditHint: 'Not verified · Resume to retry',
         menuOff: 'Persistent',
         menuWork: 'Persistent',
         menuAudit: 'Polish pass',
@@ -1118,7 +1124,7 @@ window.__ModuleLoader__.load({
         effortOff: 'Off',
         triggerWork: 'Persistent',
         triggerAudit: 'Polish',
-        offTitle: 'Turn on Persistent mode: the assistant defines its own goal from your task, works deeply at a higher reasoning effort, then runs an independent audit and polish pass. You can also drag the switch directly',
+        offTitle: 'Turn on Persistent mode: the assistant defines its own goal from your task, tracks evidence, can pause on loops, and finishes with an independent review. You can also drag the switch directly',
         onTitle: 'Persistent mode is on (deep work). Automatic rounds continue until the work goal is complete, then a separate audit and refinement phase keeps improving and verifying the result. Click to switch off and pause',
         auditTitle: 'Persistent mode is on (independent audit and refinement). Keep reviewing, fixing details and verifying the finished result until no substantive improvement remains. Click to switch off and pause',
         waitingTitle: 'Persistent mode is on. The assistant will understand your task and define a goal itself; casual chat or small follow-ups do not automatically become goals',
@@ -1160,6 +1166,7 @@ window.__ModuleLoader__.load({
             sessionId,
             enabled: state?.enabled === true,
             phase: state?.phase === 'audit' ? 'audit' : 'work',
+            retryAudit:state?.stage==='review-paused',
           },
         }))
       } catch {}
@@ -1196,21 +1203,26 @@ window.__ModuleLoader__.load({
         const apply = (next) => {
           if (!active) return
           setLive(previous => {
-            if (previous && previous.enabled === next.enabled && previous.phase === next.phase) return previous
+            if (previous && previous.enabled === next.enabled && previous.phase === next.phase && previous.retryAudit === next.retryAudit) return previous
             return next
           })
         }
+        // Reuse status events broadcast by the menu poller; only fall back to
+        // a direct fetch if no broadcast arrived recently, eliminating double polling.
+        let lastBroadcastAt = 0
         const onStatus = (event) => {
           const detail = event?.detail
           if (!detail || detail.sessionId !== sessionId) return
+          lastBroadcastAt = Date.now()
           apply({
             enabled: detail.enabled === true,
             phase: detail.phase === 'audit' ? 'audit' : 'work',
+            retryAudit:detail.retryAudit===true,
           })
         }
         const poll = async () => {
           if (!active) return
-          if (typeof document !== 'undefined' && document.hidden) {
+          if ((typeof document !== 'undefined' && document.hidden) || (Date.now() - lastBroadcastAt < POLL_INTERVAL_MS * 1.8)) {
             timer = setTimeout(poll, HIDDEN_POLL_INTERVAL_MS)
             return
           }
@@ -1225,6 +1237,7 @@ window.__ModuleLoader__.load({
               apply({
                 enabled: payload.state?.enabled === true,
                 phase: payload.state?.phase === 'audit' ? 'audit' : 'work',
+                retryAudit:payload.state?.stage==='review-paused',
               })
             }
           } catch {
@@ -1249,7 +1262,8 @@ window.__ModuleLoader__.load({
           key: 'mode',
           className: 'dsh-cm-trigger-mode',
           'data-continuous-phase': live.phase,
-        }, language()[live.phase === 'audit' ? 'triggerAudit' : 'triggerWork'])
+          role: live.retryAudit ? 'status' : undefined,
+        }, language()[live.retryAudit ? 'retryAudit' : live.phase === 'audit' ? 'triggerAudit' : 'triggerWork'])
         : null
       return h('span', { className: 'dsh-cm-model-label' },
         badge,
@@ -1354,6 +1368,10 @@ window.__ModuleLoader__.load({
         observer?.observe(canvas)
         const draw = (now) => {
           if (stopped) return
+          if (typeof document !== 'undefined' && document.hidden) {
+            if (!reduced) raf = 0
+            return
+          }
           const host = canvas.closest('.dsh-continuous-chip--menu')
           const mode = host?.getAttribute('data-continuous-mode')
           const preview = host?.getAttribute('data-continuous-preview')
@@ -1362,10 +1380,17 @@ window.__ModuleLoader__.load({
           if (visible) paintAt((now - started) / 1000)
           if (!reduced) raf = requestAnimationFrame(draw)
         }
+        const onVis = () => {
+          if (!stopped && !reduced && !raf && typeof document !== 'undefined' && !document.hidden) {
+            raf = requestAnimationFrame(draw)
+          }
+        }
+        if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVis)
         raf = requestAnimationFrame(draw)
         return () => {
           stopped = true
           cancelAnimationFrame(raf)
+          if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVis)
           observer?.disconnect()
         }
       }, [])
@@ -1847,6 +1872,19 @@ window.__ModuleLoader__.load({
       else if (stopReason === 'aborted' || stopReason === 'interrupted' || stopReason === 'agent-error') title = copy.abortedTitle
       else title = copy.offTitle
       if (enabled && rounds > 0 && !hasIssue) title += `\n${copy.rounds.replace('{n}', String(rounds))}`
+      if (enabled && state?.runtime) {
+        const rt = state.runtime
+        const parts = []
+        if (rt.profile) parts.push(rt.profile)
+        if (state.effortPolicy) parts.push(`effort:${state.effortPolicy}`)
+        if (Number.isFinite(rt.credits) && rt.credits > 0) parts.push(`cr:${rt.credits.toFixed(2)}`)
+        if (Number.isFinite(rt.contextPressure) && rt.contextPressure > 0) parts.push(`ctx:${Math.round(rt.contextPressure * 100)}%`)
+        if (rt.subagent?.count > 0) parts.push(`sub:${rt.subagent.count}${rt.subagent.active > 0 ? `(${rt.subagent.active}活跃)` : ''}`)
+        if (rt.writeLocked) parts.push('write-locked')
+        if (rt.blocker?.reasonCode) parts.push(`blocker:${rt.blocker.reasonCode}(${rt.blocker.streak ?? 0})`)
+        if (Number.isFinite(rt.gateWasteRatio) && rt.gateWasteRatio > 0) parts.push(`waste:${Math.round(rt.gateWasteRatio * 100)}%`)
+        if (parts.length) title += `\n${parts.join(' · ')}`
+      }
 
       let headingTitle
       let headingSubtitle
@@ -1872,6 +1910,15 @@ window.__ModuleLoader__.load({
       } else {
         headingTitle = copy.menuOff
         headingSubtitle = copy.menuSubtitleOff
+      }
+      if (!previewing && state?.stage==='review-paused') {
+        headingTitle=copy.retryAudit
+        headingSubtitle=copy.retryAuditHint
+      }
+      if (!previewing && !enabled && state?.lastStop?.delivery==='status') {
+        headingSubtitle=stopReason==='verified-pass' ? copy.resultPass :
+          stopReason?.endsWith('-budget') ? copy.resultBudget : copy.resultStop
+        title=state.lastStop.detail || headingSubtitle
       }
       const heading = h(
         'span',

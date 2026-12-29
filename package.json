@@ -1,16 +1,16 @@
 {
   "name": "dsh-continuous-mode",
-  "version": "1.14.0",
-  "description": "GPT-style persistent quality mode for DeepSeek Harness: a draggable reasoning-strength slider with explicit Off, infinity button and Canvas starfield crystal tube, manual-first AI-authored goals, deeper reasoning effort, native Agent Teams, and an isolated, registry-visible read-only reviewer that performs real non-mutating verification and separates blocking defects from improvement and innovation advice.",
+  "version": "4.2.0",
+  "description": "Persistent mode for DeepSeek Harness: event-indexed requirements, adaptive reasoning, verification guards, loop recovery and independent read-only review for long-running small-model tasks.",
   "type": "module",
-  "license": "MIT",
+  "license": "LicenseRef-MITNC-1.1",
   "repository": {
     "type": "git",
-    "url": "https://github.com/KaFuuChino2006/dsh-continuous-mode.git"
+    "url": "https://github.com/mmrgr/dsh-continuous-mode.git"
   },
-  "homepage": "https://github.com/KaFuuChino2006/dsh-continuous-mode#readme",
+  "homepage": "https://github.com/mmrgr/dsh-continuous-mode#readme",
   "bugs": {
-    "url": "https://github.com/KaFuuChino2006/dsh-continuous-mode/issues"
+    "url": "https://github.com/mmrgr/dsh-continuous-mode/issues"
   },
   "exports": {
     ".": "./index.js",
@@ -19,12 +19,40 @@
   },
   "files": [
     "index.js",
+    "pause-fsm.js",
+    "subagent-tracker.js",
+    "paths.js",
+    "state-primitives.js",
+    "output-pruner.js",
+    "discipline.js",
+    "bounds.js",
+    "planner.js",
+    "segments.js",
+    "artifacts.js",
+    "checks.js",
+    "stages.js",
+    "inference.js",
+    "facts.js",
+    "memory.js",
+    "semantics.js",
+    "selective.js",
+    "mutations.js",
+    "governor.js",
+    "ledger.js",
+    "usage.js",
+    "contract.js",
+    "controller.js",
+    "work-context.js",
+    "review-protocol.js",
     "client.js",
     "cordis.patch.yml",
     "README.md",
+    "V4.2-PLAN.md",
     "preview.png",
     "LICENSE",
-    "contrib"
+    "NOTICE",
+    "contrib",
+    "!contrib/**/node_modules/**"
   ],
   "keywords": [
     "dsh-plugin",

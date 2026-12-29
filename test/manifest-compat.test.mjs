@@ -7,7 +7,10 @@ const packageJson = JSON.parse(await readFile(new URL('package.json', root), 'ut
 const readme = await readFile(new URL('README.md', root), 'utf8')
 
 test('release manifest targets the verified DSH 0.4 prerelease line', () => {
-  assert.equal(packageJson.version, '1.14.0')
+  assert.equal(packageJson.version, '4.2.0')
+  for (const file of ['index.js', 'pause-fsm.js', 'subagent-tracker.js', 'paths.js', 'state-primitives.js', 'output-pruner.js', 'discipline.js', 'bounds.js', 'planner.js', 'segments.js', 'contract.js', 'ledger.js', 'stages.js', 'inference.js', 'facts.js', 'memory.js', 'semantics.js', 'selective.js', 'governor.js', 'artifacts.js', 'checks.js', 'mutations.js', 'usage.js', 'controller.js', 'work-context.js', 'review-protocol.js', 'client.js', 'V4.2-PLAN.md']) {
+    assert.ok(packageJson.files.includes(file), file)
+  }
   assert.equal(packageJson.engines.dsh, '>=0.4.0-alpha.1')
   assert.deepEqual(packageJson.exports, {
     '.': './index.js',
@@ -26,6 +29,8 @@ test('release stays dependency-free and install-script-free', () => {
 test('user docs state the new compatibility floor and the rc.4 fallback', () => {
   assert.match(readme, /0\.4\.0-alpha\.1/)
   assert.match(readme, /旧版 DSH Desktop `0\.3\.0-rc\.4` 请继续使用 `v1\.13\.2`/)
-  assert.match(readme, /v1\.14\.0/)
+  assert.match(readme, /v4\.2\.0/)
+  assert.match(readme, /v4\.1\.0/)
+  assert.match(readme, /v4\.0\.0/)
   assert.doesNotMatch(readme, /当前共 50 项/)
 })
