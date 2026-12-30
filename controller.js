@@ -4,7 +4,7 @@ import { stalled } from './semantics.js'
 import { stageGate } from './stages.js'
 import { shellMutation, isWrite, patchOperations } from './mutations.js'
 import { suiteObserves, advanceVersion, inputEpoch, reportOutput, noteDocumentInput, invocation, extractWrappedTest, stripWrapperExit, suiteOutcome, creditChecks, invalidateTests } from './checks.js'
-import { normalizeSlash, workspacePath, samePath } from './paths.js'
+import { normalizeSlash, workspacePath, samePath, isExternalTempPath } from './paths.js'
 import { createHash } from 'node:crypto'
 import { newUsage } from './usage.js'
 import { resetWindow, blockerKeyFor, writeLockWarning, mustObserve } from './state-primitives.js'
@@ -332,6 +332,15 @@ export function recordAction(c, call, event, obs, checks = [], automatic = false
     if (obs.failed) c.failedSuites.set(key, { seq: event.seq, step: call.batch, runner: suite.runner })
     else if (checked && c.failedSuites.get(key)?.step < call.batch) c.failedSuites.delete(key)
   }
+  if (obs.failed && /^(?:read|read_file)$/.test(call.name) &&
+      /(?:not found|enoent|no such file|does not exist|不存在)/i.test(obs.text)) {
+    const missingTargets = targets(obs.args, c.cwd)
+    for (const p of missingTargets) {
+      for (const dirtyPath of [...c.dirty.keys()]) {
+        if (dirtyPath !== '*' && sameTarget(dirtyPath, p, c.cwd)) clearRemovedPath(c, dirtyPath)
+      }
+    }
+  }
   if ((obs.failed || obs.pending) && !obs.mutation && call.name!=='apply_patch') {
     if (obs.kind === 'shell') c.lastSuite = -1
     return
@@ -387,6 +396,38 @@ export function recordAction(c, call, event, obs, checks = [], automatic = false
   let paths = obs.mutation ? obs.mutation.paths.map(p=>normalizePath(p,c.cwd)) : targets(obs.args,c.cwd)
   obs.paths=paths
   if (obs.kind === 'write') {
+    if (call.name === 'delete_file' && !obs.mutation?.unknown && paths.length > 0) {
+      for (const p of paths) {
+        const norm = normalizePath(p, c.cwd)
+        for (const dp of [...c.dirty.keys()]) {
+          if (dp !== '*' && sameTarget(dp, norm, c.cwd)) clearRemovedPath(c, dp)
+        }
+        clearRemovedPath(c, norm)
+      }
+      return
+    }
+    if (obs.mutation?.removed?.length) {
+      for (const rem of obs.mutation.removed) {
+        const norm = normalizePath(rem, c.cwd)
+        for (const dp of [...c.dirty.keys()]) {
+          if (dp !== '*' && sameTarget(dp, norm, c.cwd)) clearRemovedPath(c, dp)
+        }
+        clearRemovedPath(c, norm)
+      }
+      const removedSet = new Set(obs.mutation.removed.map(r => normalizePath(r, c.cwd)))
+      const remaining = paths.filter(p => !removedSet.has(p))
+      if (!remaining.length && !obs.mutation.unknown) return
+      paths = remaining
+      obs.paths = remaining
+    }
+    if (paths.length > 0 && !obs.mutation?.unknown) {
+      const workspaceOnly = paths.filter(p => !isExternalTempPath(p, c.cwd))
+      if (!workspaceOnly.length) return
+      if (workspaceOnly.length !== paths.length) {
+        paths = workspaceOnly
+        obs.paths = workspaceOnly
+      }
+    }
     c.lastWriteEvent=event.seq
     if(call.name==='apply_patch') {
       const effect=applyPatchPaths(c,obs.args.input??obs.args.patch,obs.text)
@@ -432,6 +473,7 @@ export function recordAction(c, call, event, obs, checks = [], automatic = false
     }
     const writeKind = isFreshCreate ? 'create' : 'edit'
     for (const path of paths) {
+      if (isExternalTempPath(path, c.cwd)) continue
       invalidateFullRead(c,path)
       if(call.name!=='apply_patch' || obs.mutation?.changed?.includes(path)) c.changedAt.set(path,event.seq)
       if(call.name!=='apply_patch') {
@@ -440,7 +482,9 @@ export function recordAction(c, call, event, obs, checks = [], automatic = false
       }
     }
     if(call.name!=='apply_patch') for (const path of obs.mutation?.removed ?? []) c.artifacts.delete(normalizePath(path,c.cwd))
-    for (const path of paths.length ? paths : ['*']) c.dirty.set(path, { step, seq: event.seq, automatic, report:obs.report, writeKind,
+    const trackedPaths = paths.filter(p => !isExternalTempPath(p, c.cwd))
+    if (paths.length && !trackedPaths.length && !obs.mutation?.unknown) return
+    for (const path of trackedPaths.length ? trackedPaths : ['*']) c.dirty.set(path, { step, seq: event.seq, automatic, report:obs.report, writeKind,
       ...(call.name==='apply_patch'?{patchStatus:obs.mutation?.unknown?'unknown':obs.mutation?.partial?'partial':'complete'}:{}) })
     if (wrappedTestRun) {
       c.lastSuite = inputEpoch(c)
@@ -456,6 +500,29 @@ export function recordAction(c, call, event, obs, checks = [], automatic = false
     return
   }
   if (!obs.valid) return
+  // Scratch helper scripts (_dump_docx.py, _extract.txt) clear on any clean read or shell execution.
+  if (obs.kind === 'lookup' && /^(?:read|read_file)$/.test(call.name) && !obs.failed && obs.valid) {
+    for (const [dirtyPath, lastWrite] of [...c.dirty.entries()]) {
+      if (step <= lastWrite.step || !isWorkspaceScratchPath(dirtyPath)) continue
+      if (paths.some(p => sameTarget(dirtyPath, p, c.cwd))) {
+        clearRemovedPath(c, dirtyPath)
+        if (!c.observedPaths.has(dirtyPath)) { c.observedPaths.add(dirtyPath); c.milestones++ }
+        c.checks++
+        c.lastCheck = event.seq
+      }
+    }
+  }
+  if (obs.kind === 'shell' && !obs.failed && !obs.mutation && command) {
+    for (const [dirtyPath, lastWrite] of [...c.dirty.entries()]) {
+      if (step <= lastWrite.step || !isWorkspaceScratchPath(dirtyPath)) continue
+      const base = dirtyPath.split('/').pop()
+      if (base && command.toLowerCase().includes(base.toLowerCase())) {
+        clearRemovedPath(c, dirtyPath)
+        c.checks++
+        c.lastCheck = event.seq
+      }
+    }
+  }
   if (suite && !checked) return
   const broad=checked && suite.test && (!suite.args || /^(?:-q|-v|discover(?: -v)?|\.\/\.\.\.)$/.test(suite.args))
   if (checked) {
@@ -499,6 +566,14 @@ export function recordAction(c, call, event, obs, checks = [], automatic = false
     if (suite && !suiteObserves(suite.runner,path)) continue
     if (lastWrite.report && !range) continue
     if (range && !range.full) {
+      if (isWorkspaceScratchPath(path) && paths.some(p => sameTarget(path, p, c.cwd))) {
+        // Scratch helper scripts (_dump_docx.py, _extract.txt) do not need EOF re-reads.
+        clearRemovedPath(c, path)
+        if (!c.observedPaths.has(path)) { c.observedPaths.add(path); c.milestones++ }
+        c.checks++
+        c.lastCheck = event.seq
+        continue
+      }
       if (obs.parallelWrite || !range.start || range.start>(lastWrite.through ?? 0)+1) continue
       if (lastWrite.report) obs.reportFragment={start:range.start,end:range.end,write:lastWrite.seq}
       lastWrite.through=Math.max(lastWrite.through ?? 0,range.end)
@@ -575,6 +650,39 @@ export function recordBlockerDenial(c, blocker, seq = 0, limit = 2, callId = nul
     }
   }
   return { count, exhausted }
+}
+
+export function isWorkspaceScratchPath(path) {
+  if (typeof path !== 'string' || !path || path === '*') return false
+  const norm = normalizeSlash(path)
+  return /(?:^|\/)_(?:[^/]+\.(?:py|ps1|mjs|js|sh|txt|json|csv|log|tmp)|work\/)/i.test(norm)
+}
+
+function clearRemovedPath(c, path) {
+  c.dirty.delete(path)
+  c.artifacts.delete(path)
+  if (c.fullReads) delete c.fullReads[path]
+  if (c.uncertainPaths?.has(path)) {
+    c.uncertainPaths.delete(path)
+    c.unknownWrite = c.uncertainPaths.size > 0
+  }
+  if (c.blockerStreaks) {
+    for (const [k, v] of Object.entries(c.blockerStreaks)) {
+      if ((v.kind === 'dirty' || v.kind === 'unknown-write') && (v.target === path || (v.target === '*' && !c.unknownWrite))) {
+        clearResolvedBlocker(c, k)
+      }
+    }
+  }
+  if (!c.dirty.size) c.uncheckedWrites = 0
+}
+
+export function clearBlockerForPath(c, path) {
+  if (!c?.blockerStreaks) return
+  for (const [k, v] of Object.entries(c.blockerStreaks)) {
+    if ((v.kind === 'dirty' || v.kind === 'unknown-write') && (v.target === path || (v.target === '*' && !c.unknownWrite))) {
+      clearResolvedBlocker(c, k)
+    }
+  }
 }
 
 export function clearResolvedBlocker(c, key) {
@@ -678,8 +786,15 @@ export function denyTool(c, exec, graph, rules) {
     }
   }
   if (mustObserve(c) && isWrite(exec.name,exec.arguments)) {
-    const seq=c.dirty.values().next().value.seq
-    return '[continuous:observe] 已连续积压修改，先单独读回写入事件 W'+seq+' 的目标，或运行获准的相关检查，再继续修改。'
+    const first = c.dirty.entries().next().value
+    const seq = first[1].seq
+    const pending = [...c.dirty.keys()].filter(p => p !== '*' && p.length <= 140).slice(0, 3)
+    const targetHint = pending.length ? '待核路径：' + JSON.stringify(pending) + '；' : ''
+    const through = first[1].through
+    const readHint = through > 0
+      ? `此前仅读到第 ${through} 行，请不带 limit 或从 offset=${through + 1} 读至文件末尾 EOF`
+      : '请用 read 完整读至文件末尾 EOF（勿设过小 limit）或运行获准检查'
+    return '[continuous:observe] 已连续积压修改（W' + seq + '），' + targetHint + readHint + '；若临时文件已删除可直接忽略/读回确认。'
   }
   if (exec.name === 'update_goal' && exec.arguments?.action === 'complete') {
     const reason = completionDebt(c)

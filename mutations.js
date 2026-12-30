@@ -22,6 +22,25 @@ export function patchOperations(input) {
   return rows
 }
 
+function consumeHereString(command, start) {
+  const mark = command[start + 1]
+  if (command[start] !== '@' || (mark !== "'" && mark !== '"')) return -1
+  const nl = command.indexOf('\n', start + 2)
+  if (nl < 0) return -1
+  if (!/^[ \t\r]*$/.test(command.slice(start + 2, nl))) return -1
+  const close = mark + '@'
+  let pos = nl + 1
+  while (pos <= command.length) {
+    if (command.startsWith(close, pos)) {
+      return pos + close.length
+    }
+    const nextNl = command.indexOf('\n', pos)
+    if (nextNl < 0) break
+    pos = nextNl + 1
+  }
+  return command.length
+}
+
 function tokens(command) {
   const result=[]
   let value='', quoted=false, quote=''
@@ -35,6 +54,15 @@ function tokens(command) {
     if (quote) {
       if (ch===quote) quote=''
       else value+=ch
+    } else if (ch==='@' && (command[i+1]==="'" || command[i+1]==='"')) {
+      const end = consumeHereString(command, i)
+      if (end > i) {
+        flush()
+        result.push({ value: command.slice(i, end), quoted: true })
+        i = end - 1
+      } else {
+        value+=ch
+      }
     } else if (ch==='"' || ch==="'") {
       quote=ch
       quoted=true

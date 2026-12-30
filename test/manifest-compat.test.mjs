@@ -7,7 +7,7 @@ const packageJson = JSON.parse(await readFile(new URL('package.json', root), 'ut
 const readme = await readFile(new URL('README.md', root), 'utf8')
 
 test('release manifest targets the verified DSH 0.4 prerelease line', () => {
-  assert.equal(packageJson.version, '4.2.0')
+  assert.equal(packageJson.version, '4.4.0')
   for (const file of ['index.js', 'pause-fsm.js', 'subagent-tracker.js', 'paths.js', 'state-primitives.js', 'output-pruner.js', 'discipline.js', 'bounds.js', 'planner.js', 'segments.js', 'contract.js', 'ledger.js', 'stages.js', 'inference.js', 'facts.js', 'memory.js', 'semantics.js', 'selective.js', 'governor.js', 'artifacts.js', 'checks.js', 'mutations.js', 'usage.js', 'controller.js', 'work-context.js', 'review-protocol.js', 'client.js', 'V4.2-PLAN.md']) {
     assert.ok(packageJson.files.includes(file), file)
   }

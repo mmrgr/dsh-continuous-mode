@@ -181,6 +181,9 @@ export function reviewPrompt(plan, env) {
     'CHECK IDS: ' + page.map(p => p.id).join(','),
     JSON.stringify({ verdict: 'pass|revise|blocked', summary: 'reason', issues: [], evidence: ['source: observation'], checks: Object.fromEntries(page.map(row=>[row.id,'exact quote'])) }),
     'Optional improvements/innovations NEVER block PASS. Omit by default.',
+    !env.iteration && 'Prioritize checking blocking factual, legal, numerical, and deliverable integrity defects FIRST (do not spend a whole round only on minor header/cosmetic nits while deferring core fact verification).',
+    env.iteration >= 1 && `RE-REVIEW ROUND (#${env.iteration + 1}): First verify EVERY R (required repair) item directly against the updated artifacts. Do NOT re-crawl unrelated web sources unless you observe a concrete regression. Aim to conclude within 8–12 tool steps.`,
+    env.timeBudget?.budgetMinutes && env.elapsedMin >= env.timeBudget.budgetMinutes - 3 && `TIME BUDGET NOTICE: Task has approached/exceeded its ${env.timeBudget.budgetMinutes}-minute budget (${Math.round(env.elapsedMin)}m elapsed). Focus strictly on blocking factual/deliverable correctness and R items; avoid open-ended web crawling and return your verdict promptly (<= 10 steps).`,
     env.retry && 'RETRY INSTRUCTION: ' + env.retry + ' Return complete corrected JSON. Obtain fresh observations for every missing check. For an empty file cite the native read EOF marker, not shell output.',
     env.repair?.size && 'Same page exception: keep the SAME exact quotes for verified unchanged files '+[...env.repair.keys()].join(',')+'. All other IDs need new evidence.',
   ].filter(Boolean).join('\n')

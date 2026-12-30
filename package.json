@@ -1,6 +1,6 @@
 {
   "name": "dsh-continuous-mode",
-  "version": "4.2.0",
+  "version": "4.4.0",
   "description": "Persistent mode for DeepSeek Harness: event-indexed requirements, adaptive reasoning, verification guards, loop recovery and independent read-only review for long-running small-model tasks.",
   "type": "module",
   "license": "LicenseRef-MITNC-1.1",

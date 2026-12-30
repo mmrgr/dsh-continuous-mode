@@ -1,4 +1,5 @@
 import { isAbsolute, normalize, relative, resolve, sep } from 'node:path'
+import { tmpdir } from 'node:os'
 
 // Normalize path separators to POSIX forward slashes and strip leading "./".
 // Preserves case for display purposes.
@@ -62,4 +63,48 @@ export function samePath(cwd, a, b) {
   const ca = canonicalPath(cwd, a)
   const cb = canonicalPath(cwd, b)
   return !!ca && ca === cb
+}
+
+function tempRoots() {
+  const roots = [tmpdir(), '/tmp', '/var/tmp']
+  if (process.env.TEMP) roots.push(process.env.TEMP)
+  if (process.env.TMP) roots.push(process.env.TMP)
+  if (process.env.LOCALAPPDATA) roots.push(resolve(process.env.LOCALAPPDATA, 'Temp'))
+  const seen = new Set()
+  const out = []
+  for (const r of roots) {
+    if (typeof r !== 'string' || !r) continue
+    const norm = normalizeSlash(resolve(r))
+    const key = process.platform === 'win32' ? norm.toLowerCase() : norm
+    if (!seen.has(key)) {
+      seen.add(key)
+      out.push(key)
+    }
+  }
+  return out
+}
+
+function isInsideRoot(targetKey, rootKey) {
+  return targetKey === rootKey || targetKey.startsWith(rootKey.endsWith('/') ? rootKey : rootKey + '/')
+}
+
+// True when cwd is a real (non-temp) workspace and filePath points outside cwd
+// into an OS temporary directory (e.g. %TEMP%/jikeqiao_work/edit_report.py).
+// When cwd itself lives inside an OS temp dir (such as unit-test sandboxes),
+// returns false so normal tracking remains unchanged.
+export function isExternalTempPath(filePath, cwd) {
+  if (typeof filePath !== 'string' || !filePath || filePath === '*' || typeof cwd !== 'string' || !isAbsolute(cwd)) {
+    return false
+  }
+  const roots = tempRoots()
+  const absCwd = resolve(cwd)
+  const cwdNorm = normalizeSlash(absCwd)
+  const cwdKey = process.platform === 'win32' ? cwdNorm.toLowerCase() : cwdNorm
+  if (roots.some(r => isInsideRoot(cwdKey, r))) return false
+  const absTarget = resolve(absCwd, filePath)
+  const rel = relative(absCwd, absTarget)
+  if (!rel || (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel))) return false
+  const targetNorm = normalizeSlash(absTarget)
+  const targetKey = process.platform === 'win32' ? targetNorm.toLowerCase() : targetNorm
+  return roots.some(r => isInsideRoot(targetKey, r))
 }

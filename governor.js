@@ -223,12 +223,19 @@ export function evaluateDecision(state, goal = null) {
 
   let recommendedEffort = 'balanced'
   const disc = disciplineStatus(c)
+  let inWrapUp = false
+  if (state.timeBudget?.budgetMinutes && state.startedAt) {
+    const bm = state.timeBudget.budgetMinutes
+    const elapsedMin = Math.max(0, (Date.now() - state.startedAt) / 60_000)
+    const warnLead = Math.min(5, Math.max(2, Math.floor(bm * 0.15)))
+    inWrapUp = elapsedMin >= bm - warnLead
+  }
   if (rules.simpleText || rules.noTools || disc.pressure >= 2 ||
       (disc.pressure >= 1 && (disc.reason === 'costly-overhead' || disc.reason === 'reasoning-churn' || disc.reason === 'reasoning-repeat'))) {
     recommendedEffort = 'economy'
   } else if (c.failedSuites.size > 0 && c.semantic?.kind === 'failing' && c.semantic.count >= 2) {
     recommendedEffort = 'diagnose'
-  } else if (writeLocked && !c.failedSuites.size) {
+  } else if (inWrapUp || (writeLocked && !c.failedSuites.size) || (state.lookups >= 2 && !c.failedSuites.size && !c.dirty.size)) {
     recommendedEffort = 'economy'
   }
 

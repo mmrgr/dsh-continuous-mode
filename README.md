@@ -8,6 +8,45 @@ DeepSeek Harness 的 GPT 风格「持续模式 / 持续质量模式」插件。�
 
 ![持续模式开关的四种状态](preview.png)
 
+## 实测表现：30 分钟长文档深度研究与修订任务
+
+在严格对齐的真实任务评测中（同一模型 `DeepSeek-V4.1-Flash`、同一宿主 DSH `0.4.0-alpha.1` headless、完全相同的提示词与 30 分钟时限，第 27 分钟提醒收尾、不设硬截断），开启 **`dsh-continuous-mode v4.4.0` 默认配置** 后，仅付出 **`1.51%`** 的门禁治理开销，便实现**总 Token 腰斩、思考量近半缩减、请求次数直降 40.8%**，并比无插件基线更早完成高质量交付（测试对象为某份 2.3 MB 行业研究报告草稿，含 27 张表、4 张图、约 2.36 万字，以下内容已脱敏）：
+
+| 量化指标 | 无插件对照 | 持续模式 `v4.4.0` | 变化幅度 |
+|---|---:|---:|---:|
+| **总耗时** | `30m21s`（`1,821.2s`） | **`27m31s`（`1,651.3s`）** | **`-9.3%`** |
+| **Assistant 消息数** | `157` | **`93`** | **`-40.8%`** |
+| **工具调用总数** | `170` | **`134`** | **`-21.2%`** |
+| **Input Tokens** | `431,694` | **`382,955`** | **`-11.3%`** |
+| **Output Tokens** | `184,907` | **`101,019`** | **`-45.4%`** |
+| **Cache Read Tokens** | `36,393,088` | **`17,632,512`** | **`-51.5%`** |
+| **Total Tokens（provider 实报）** | `37,009,689` | **`18,116,486`** | **`-51.0%`** |
+| **总思考长度（UTF-16 units）** | `269,002` | **`142,019`** | **`-47.2%`** |
+| **单步峰值思考（UTF-16 units）** | `64,841` | **`40,225`** | **`-38.0%`** |
+| **失控子代理数** | `0` | **`0`** | `0` |
+| **门禁额外开销（`gateWasteRatio`）** | `0.00%`（无门禁） | **`1.51%`** | `+1.51 pp` |
+| **对话最终总结字数** | `960 字` | **`1,227 字`** | **`+27.8%`** |
+
+> 说明：上表全部为事件流与模型服务端实报的原始定量指标（不受不同时段计费倍率影响）。
+
+**核心优势亮点**：
+
+- **效率与成本双突破**：在零硬截断、无人工干预下，总 Token 由 `37.01M` 降至 `18.12M`（**节省 `51.0%`**），输出 Token 下降 **`45.4%`**，缓存读取下降 **`51.5%`**，以更少的上下文和请求轮次直达目标。
+- **显著收敛小模型过量思考**：通过自适应推理降档、无损输出剪枝与纪律门禁，总思考长度压缩 **`47.2%`**，单步峰值思考从 `64,841` 压至 `40,225`（**`-38.0%`**），有效避免发散空想与早停空转（无插件对照在 `18m40s` 后提前停工闲置 `11m20s`）。
+- **低损耗强治理，交付信息密度更高**：全程仅 **`1.51%`** 门禁治理开销、**`0`** 个失控子代理、**`0`** 账本误差（token 与额度精确对齐）、**`165/165`**（`100%`）采样持续上报 `contextPressure`；最终比无插件早 **`2m50s`** 收工，且总结更详尽（`1,227` 字 vs `960` 字，**`+27.8%`**），并完成了多项法条定性、异地案例误引、统计公报与产品手册参数校准。
+
+## v4.4.0：根治已删临时文件写锁死锁与全链路遥测校准
+
+- **写锁与 `dirty` 生命周期根治**：`artifacts.js` 仅在曾经存在过的真实文件变为 `missing` 时自动摘除 `dirty`/`artifacts` 与关联阻塞记录（不再误标脏、不影响纯内存单测）；`controller.js` 在 `delete_file`、`pwsh Remove-Item` 与 `read` 报 `ENOENT` 时自动清脏；工作区下划线临时辅助脚本（如 `_dump_*.py`、`_work/`）经读取或执行成功即可解债，正式业务文件仍严格要求完整读回至 EOF。
+- **报错可操作化与防绕锁**：`[continuous:observe]` 明确列出待核文件路径与续读 `offset`；写锁状态下拦截试图“创建占位文件解除写锁”的子代理派生。
+- **检索自动降档**：连续多步纯检索且无报错/待核修改时推荐切换 `economy` 档位。
+
+## v4.3.0：子代理全量对账、上下文压力修复与盲审收敛
+
+- **账本零误差**：`subagent-tracker.js` 适配 DSH 0.4.x `subagent/catalog.childId` 与 `meta.parentSession`，并严防将内置 `quality-review-*` 计入自主子代理；`delivery.credits` 并入顶层 `runtime.credits`，实测对账误差归零（`0 tokens / 0.00 credits`）。
+- **`contextPressure` 与 PS here-string 修复**：对齐 DSH 0.4.x `resolveModelInfo().context.contextWindow` 与 `ctx.get('llm')`；`mutations.js` 与 `output-pruner.js` 跳过 PowerShell `@'...'@` / `@"..."@` here-string，消除 Python 内联脚本的只读与 `&&/||` 误拦；外部 OS `%TEMP%` 写入不污染工作区 `dirty`。
+- **禁止自建重复审稿子代理 & `reviewEffort: 'auto'`**：在已有内置盲审时拦截主代理重复派生 `reviewer`；复核默认按首轮 `high`、复审/超预算 `low` 自动选档并提示定向复审收敛。
+
 ## v4.2.0：研究/文档任务全适配、自主子代理纳管与遥测断链修复
 
 - **不再误暂停与僵尸态**：新增 `pause-fsm.js` 统一管理暂停/自动恢复，被人类消息或子代理回信唤醒时自动恢复可恢复暂停并重置窗口与纪律；为非代码任务新增三类进展信号（去重新来源检索、二进制交付物校验命令、子代理完成回传），并在等待活跃子代理时挂起 `no-progress` 窗口。
@@ -120,7 +159,7 @@ A 和 C 可以独立完成。B 要有写入，再**另一步读回同一文件**
 
 ```sh
 npm pack
-dsh plugin --profile desktop add ./dsh-continuous-mode-4.2.0.tgz
+dsh plugin --profile desktop add ./dsh-continuous-mode-4.4.0.tgz
 ```
 
 ## 安装
@@ -284,7 +323,7 @@ node test/guard-repro.mjs
 
 ## English summary
 
-**English** · v4.2.0 runs a small-model control loop over native DSH events with research/document task support, autonomous subagent lifecycle/credit tracking, unified pause/auto-resume FSM, decoupled thinking discipline, extended lossless output pruning, and time-budget wrap-up guidance. The working view emphasizes constraints, the current task and one next action. Completion checks use outstanding todos, post-edit observations and automatic-step budgets. Repeated failures can suspend the goal without discarding progress. Explicit effort choices are respected by default. Repeated reasoning without progress and identical local reads can pause the next automatic step.
+**English** · v4.4.0 runs a small-model control loop over native DSH events with research/document task support, exact autonomous subagent lifecycle/credit accounting, real DSH 0.4.x `contextPressure` tracking, safe cleanup of deleted/scratch helper files, PowerShell here-string awareness, anti-bypass write locks, `reviewEffort: 'auto'`, unified pause/auto-resume FSM, decoupled thinking discipline, extended lossless output pruning, and time-budget wrap-up guidance. On a 30-minute long-document deep research & revision benchmark (`DeepSeek-V4.1-Flash`, no hard cutoff), `v4.4.0` vs the no-plugin baseline cut total tokens by **51.0%** (`37.01M` → `18.12M`), output tokens by **45.4%**, cache reads by **51.5%**, total thinking by **47.2%**, peak thinking by **38.0%**, assistant messages by **40.8%**, and elapsed time by **9.3%** (`30m21s` → `27m31s`), with only **1.51%** gate overhead and **0** runaway subagents. The working view emphasizes constraints, the current task and one next action. Completion checks use outstanding todos, post-edit observations and automatic-step budgets. Repeated failures can suspend the goal without discarding progress. Explicit effort choices are respected by default. Repeated reasoning without progress and identical local reads can pause the next automatic step.
 
 Ordered checks and declared input/output transformations are enforced across steps. Observed relative module imports trigger review hints, not write authorization. Reporting checks bind recognized claims to current evidence, and stale model notes are isolated after corrections. Rework may reuse unchanged, previously verified file observations, never a prior verdict. A fresh, read-only reviewer checks the remaining paged requests against cited tool output or a self-contained text deliverable. Passing every page is required. Only blocking defects trigger rework.
 

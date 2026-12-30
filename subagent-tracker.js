@@ -85,18 +85,18 @@ export function catalogChildIds(event) {
   const push = (v, label = null) => {
     if (typeof v === 'string' && v) ids.push({ id: v, label: typeof label === 'string' ? label : null })
   }
-  if (typeof d.id === 'string' || typeof d.sessionId === 'string' || typeof d.childSessionId === 'string') {
-    push(d.childSessionId ?? d.sessionId ?? d.id, d.label ?? d.name)
+  if (typeof d.childId === 'string' || typeof d.id === 'string' || typeof d.sessionId === 'string' || typeof d.childSessionId === 'string') {
+    push(d.childId ?? d.childSessionId ?? d.sessionId ?? d.id, d.label ?? d.name)
   }
   if (Array.isArray(d.children)) {
     for (const item of d.children) {
       if (typeof item === 'string') push(item)
-      else if (item && typeof item === 'object') push(item.childSessionId ?? item.sessionId ?? item.id, item.label ?? item.name)
+      else if (item && typeof item === 'object') push(item.childId ?? item.childSessionId ?? item.sessionId ?? item.id, item.label ?? item.name)
     }
   }
   if (Array.isArray(d.entries)) {
     for (const item of d.entries) {
-      if (item && typeof item === 'object') push(item.childSessionId ?? item.sessionId ?? item.id, item.label ?? item.name)
+      if (item && typeof item === 'object') push(item.childId ?? item.childSessionId ?? item.sessionId ?? item.id, item.label ?? item.name)
     }
   }
   return ids

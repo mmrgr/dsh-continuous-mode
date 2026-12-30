@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from '
 import { createHash, randomUUID } from 'node:crypto'
 import { homedir, tmpdir } from 'node:os'
 import { clip, isHumanMessageEvent, reviewPages } from './contract.js'
-import { completionDebt, managedSteps, denyTool, pauseReason, progressOf, recordSubagentMilestone, resolveUnknownWritePaths, reviewTargets, observation } from './controller.js'
+import { completionDebt, managedSteps, denyTool, mustObserve, pauseReason, progressOf, recordSubagentMilestone, resolveUnknownWritePaths, reviewTargets, observation } from './controller.js'
 import { pruneToolOutput, ps51SyntaxError } from './output-pruner.js'
 import { clearSuspended, describePauseReason, setSuspended, shouldAutoResumeOnEvent } from './pause-fsm.js'
 import { activeSubagentCount, catalogChildIds, createSubagentTracker, disposeParentSubagents, hasActiveSubagents, linkSubagent, parentOfSubagent, recordSubagentEvent, resolveManagedParent, subagentSummary } from './subagent-tracker.js'
@@ -71,9 +71,9 @@ export const Config = configSchema?.object
         .default(true)
         .description('通过 tools/post-execute 无损折叠全绿长测试与宽检索输出，保留失败栈与原始日志。')
         .volatile(),
-      reviewEffort: configSchema.union(['inherit','low','medium','high'])
-        .default('inherit')
-        .description('独立复核子会话的推理档位，默认继承主会话。')
+      reviewEffort: configSchema.union(['auto','inherit','low','medium','high'])
+        .default('auto')
+        .description('独立复核子会话的推理档位：auto 首轮收敛至 high、复审或超预算自动收敛至 low（按模型支持档位回退）。')
         .volatile(),
       streamLoopAbort: configSchema.union(['off','shadow','active'])
         .default('active')
@@ -293,11 +293,11 @@ const CONTINUOUS_POLICY = [
   '持续工作：以当前原生 Goal 和真实用户要求为准。保留未被取代的约束；仅当用户直接改变目标时才用 update_goal edit，自动轮不得改目标或开关。',
   '复杂任务用 todo_write 写可验证的交付项，优先做一个未完成项。修改后下一步单独读回或跑相关测试，核对输出再更新清单。沿主路径试一个失败边界；只修有影响的问题。',
   '工具返回、旧摘要和自述均不等于通过。依据当前产物、输出或日志；缺证据就补查或标明未验证。禁止虚构执行、数据或出处。',
-  '有缺口就继续，不重复检查。受阻按 Goal 规则报告，尊重暂停与中止。达标后单独提交完成，简报证据与限制，交独立复核。可选想法不扩大范围。',
+  '有缺口就继续，不重复检查。受阻按 Goal 规则报告，尊重暂停与中止。达标后单独提交完成，简报证据与限制，交独立复核。可选想法不扩大范围。提交完成时插件会自动启动独立只读复核，不要自行派生审稿/复核类子代理重复检查。',
 ].join('\n')
 
 const FOCUSED_POLICY = CONTINUOUS_POLICY.replace(
-  '有缺口就继续，不重复检查。受阻按 Goal 规则报告，尊重暂停与中止。达标后单独提交完成，简报证据与限制，交独立复核。可选想法不扩大范围。',
+  '有缺口就继续，不重复检查。受阻按 Goal 规则报告，尊重暂停与中止。达标后单独提交完成，简报证据与限制，交独立复核。可选想法不扩大范围。提交完成时插件会自动启动独立只读复核，不要自行派生审稿/复核类子代理重复检查。',
   '待办只列交付项，前两步直入核心动作不预演。工具只补关键证据，勿重读未变文件。非必要不派生重型子代理；若派生须限定清晰边界、交付格式并控制并发。受阻按 Goal 规则报告，尊重暂停与中止。达标后单独提交完成，简报证据与限制，交独立复核。不扩项。'
 )
 
@@ -316,6 +316,41 @@ const EFFORT_RANK = new Map([
 
 function effortRank(effort) {
   return effort == null ? -1 : EFFORT_RANK.get(String(effort).toLowerCase()) ?? -1
+}
+
+function extractContextWindow(info) {
+  const candidates = [
+    info?.context?.contextWindow,
+    info?.contextWindow,
+    info?.maxContextTokens,
+    info?.limits?.contextWindow,
+  ]
+  for (const val of candidates) {
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) return val
+  }
+  return null
+}
+
+function pickSupportedEffort(info, preferredOrder) {
+  const effortIds = Array.isArray(info?.reasoning?.efforts)
+    ? info.reasoning.efforts
+      .map((item) => typeof item === 'string' ? item : item?.id)
+      .filter((item) => typeof item === 'string' && item.length > 0)
+    : []
+  if (!effortIds.length) return null
+  for (const cand of preferredOrder) {
+    if (effortIds.includes(cand)) return cand
+  }
+  return null
+}
+
+function isSelfReviewSubagent(args) {
+  if (!args || typeof args !== 'object') return false
+  const name = String(args.name ?? '').trim()
+  const desc = `${args.description ?? ''} ${args.label ?? ''}`.trim()
+  if (name && /^(?:review|reviewer|audit|auditor|qa|quality[-_]?review)$/i.test(name)) return true
+  if (desc && /独立复核|质量复核|审稿|自审|\b(?:independent\s+)?review(?:er)?\b/i.test(desc)) return true
+  return false
 }
 
 class HttpError extends Error {
@@ -468,7 +503,7 @@ export class ContinuousModeService {
     this.reviewEffort = () => {
       const value = options.reviewEffort
       const raw = typeof value?.get === 'function' ? value.get() : value
-      return ['low', 'medium', 'high'].includes(raw) ? raw : 'inherit'
+      return ['auto', 'inherit', 'low', 'medium', 'high'].includes(raw) ? raw : 'auto'
     }
     this.streamLoopAbort = () => {
       const value = options.streamLoopAbort
@@ -737,6 +772,13 @@ export class ContinuousModeService {
       }
       // Guard autonomous subagent fan-out & block new subagents during wrap-up window.
       if (exec.name === 'subagent' || exec.name === 'subagent_fork') {
+        if (this.mode() === 'persistent' && this.supportsBlindReview() && isSelfReviewSubagent(exec.arguments)) {
+          return '[continuous:review-built-in] 持续模式在 update_goal(complete) 后会自动执行独立只读质量复核，无需主代理自行派生复核/审稿子代理。请直接完成核验并提交完成。'
+        }
+        const subDesc = `${exec.arguments?.name ?? ''} ${exec.arguments?.description ?? ''} ${exec.arguments?.label ?? ''} ${exec.arguments?.prompt ?? ''}`
+        if (rec.work?.control && mustObserve(rec.work.control) && /写锁|占位|绕过|写入|运行.*脚本|\b(?:placeholder|bypass.*lock|write.*file|create.*file)\b/i.test(subDesc)) {
+          return '[continuous:observe] 主会话当前处于写锁状态，不能通过派生子代理绕过写锁；请先读回待核文件（或确认已删除）解除写锁后再继续。'
+        }
         const tb = rec.work?.timeBudget
         if (tb?.budgetMinutes && rec.startedAt) {
           const elapsedMin = (Date.now() - rec.startedAt) / 60_000
@@ -803,6 +845,9 @@ export class ContinuousModeService {
       // External edits between automatic steps must reopen the producer
       // before admitting its consumer. Stat first; full content check at completion.
       checkArtifacts(state,false,true)
+    }
+    if (state.control.dirty.size > 0 && (isWrite(exec.name, exec.arguments) || exec.name === 'update_goal')) {
+      checkArtifacts(state, false, true)
     }
     return denyTool(state.control, exec, graph, rules)
   }
@@ -1431,7 +1476,30 @@ export class ContinuousModeService {
         delete createdOptions.model
         delete createdOptions.reasoningEffort
         const rEffort = this.reviewEffort()
-        const agentOptions = { ...createdOptions, ...(model ?? {}), ...(rEffort !== 'inherit' ? { reasoningEffort: rEffort } : {}), subagentDepth: 1 }
+        const elapsedMin = run.record.startedAt ? Math.max(0, (Date.now() - run.record.startedAt) / 60_000) : 0
+        const tb = run.record.work?.timeBudget
+        let chosenReviewEffort
+        if (rEffort !== 'inherit' && model?.provider && model?.model) {
+          let modelInfo
+          try {
+            modelInfo = await this.llmService()?.resolveModelInfo?.(model.provider, model.model)
+          } catch {}
+          if (rEffort === 'auto') {
+            const isReReview = (run.record.iteration ?? 0) >= 1
+            const overBudget = !!(tb?.budgetMinutes && elapsedMin >= tb.budgetMinutes)
+            chosenReviewEffort = (isReReview || overBudget)
+              ? pickSupportedEffort(modelInfo, ['low', 'minimal', 'medium'])
+              : pickSupportedEffort(modelInfo, ['high', 'medium'])
+          } else {
+            chosenReviewEffort = pickSupportedEffort(modelInfo, [rEffort])
+          }
+          const cw = extractContextWindow(modelInfo)
+          if (cw) {
+            run.record.contextWindow = cw
+            run.record.contextWindowRoute = `${model.provider}/${model.model}`
+          }
+        }
+        const agentOptions = { ...createdOptions, ...(model ?? {}), ...(chosenReviewEffort ? { reasoningEffort: chosenReviewEffort } : {}), subagentDepth: 1 }
         const header = agent?.session?.header ?? {}
         const originalWorkspace = typeof header.cwd === 'string' && header.cwd ? header.cwd : ''
         let composedPreset
@@ -1521,6 +1589,7 @@ export class ContinuousModeService {
             await this.cleanupReviewer(createdHandle, childId, verificationWorkspace)
             throw new Error('reviewer header has no durable creation timestamp')
           }
+          this.reviewOwners.set(childId,run.record)
           try {
             const titleService = this.ctx?.get?.('sessionTitle')
             if (typeof titleService?.rename === 'function') {
@@ -1537,6 +1606,7 @@ export class ContinuousModeService {
               label: REVIEWER_LABEL,
             })
           } catch (error) {
+            this.reviewOwners.delete(childId)
             await this.cleanupReviewer(createdHandle, childId, verificationWorkspace)
             throw error
           }
@@ -1545,7 +1615,6 @@ export class ContinuousModeService {
           run.record.reviewUsage.seqHighWater = null
           run.record.reviewUsage.openSlot = null
           run.record.reviewCursor = 0
-          this.reviewOwners.set(childId,run.record)
           run.reviewer = reviewer
           run.handle = createdHandle
         } catch (error) {
@@ -1572,11 +1641,15 @@ export class ContinuousModeService {
         }
       }
       delete run.repair
+      const elapsedMin = run.record.startedAt ? Math.max(0, (Date.now() - run.record.startedAt) / 60_000) : 0
       const prompt = reviewPrompt(plan, {
         repair,
         originalWorkspace: agent?.session?.header?.cwd ?? '',
         verificationWorkspace: reviewer.workspace,
         retry: run.retry,
+        iteration: run.record.iteration ?? 0,
+        timeBudget: run.record.work?.timeBudget ?? null,
+        elapsedMin,
       })
       delete run.retry
       reviewer.turns += 1
@@ -1997,10 +2070,45 @@ export class ContinuousModeService {
     this.launchBlindReview(agent, rec, goal)
   }
 
+  llmService() {
+    if (this.llm) return this.llm
+    return (typeof this.ctx?.get === 'function' ? this.ctx.get('llm') : this.ctx?.llm) ?? null
+  }
+
+  async ensureContextWindow(agent, rec) {
+    const llm = this.llmService()
+    if (!agent || !rec || this.disposed || typeof llm?.resolveModelInfo !== 'function') return null
+    let current
+    try {
+      current = agent.model?.current?.()
+    } catch {
+      return null
+    }
+    if (!current?.provider || !current?.model) return null
+    const routeKey = `${current.provider}/${current.model}`
+    if (rec.contextWindow && rec.contextWindowRoute === routeKey) return rec.contextWindow
+    if (rec.contextWindowPending === routeKey) return null
+    rec.contextWindowPending = routeKey
+    try {
+      const info = await llm.resolveModelInfo(current.provider, current.model)
+      const cw = extractContextWindow(info)
+      if (cw) {
+        rec.contextWindow = cw
+        rec.contextWindowRoute = routeKey
+      }
+      return cw
+    } catch {
+      return null
+    } finally {
+      if (rec.contextWindowPending === routeKey) delete rec.contextWindowPending
+    }
+  }
+
   // model.select only affects later requests. Never turn tool thrash,
   // missing permissions, a long answer or a retry into a reason to use max.
   async tuneEffort(agent, rec, work, live) {
     if (!agent || rec.suspended || this.disposed) return
+    if (work && rec.startedAt && !work.startedAt) work.startedAt = rec.startedAt
     let intent
     if (!this.adaptiveEffort()) intent='legacy'
     else if (this.governance==='active' && work && live?.phase==='active' && autonomous(work.turn) && !work.gap) {
@@ -2046,12 +2154,13 @@ export class ContinuousModeService {
     if (rec.effortChecked || (intent!=='legacy' && override==='auto-unpinned' && current.reasoningEffort!=null)) return
     if (override==='lower-only' && intent!=='economy') return
     rec.effortChecked = true
-    if (typeof this.llm?.resolveModelInfo !== 'function') return
+    const llm = this.llmService()
+    if (typeof llm?.resolveModelInfo !== 'function') return
 
     const revision=rec.work?.requests.length
     let info
     try {
-      info = await this.llm.resolveModelInfo(current.provider, current.model)
+      info = await llm.resolveModelInfo(current.provider, current.model)
     } catch (error) {
       this.logger.warn?.(`[continuous-mode] could not inspect reasoning efforts: ${errorText(error)}`)
       return
@@ -2068,8 +2177,8 @@ export class ContinuousModeService {
     }
     if (!latest || latest.provider !== current.provider || latest.model !== current.model || latest.reasoningEffort !== current.reasoningEffort) return
 
-    if (typeof info?.contextWindow === 'number' && info.contextWindow > 0) rec.contextWindow = info.contextWindow
-    else if (typeof info?.maxContextTokens === 'number' && info.maxContextTokens > 0) rec.contextWindow = info.maxContextTokens
+    const cw = extractContextWindow(info)
+    if (cw) rec.contextWindow = cw
     const effortIds = Array.isArray(info?.reasoning?.efforts)
       ? info.reasoning.efforts
         .map((item) => typeof item === 'string' ? item : item?.id)
@@ -2367,10 +2476,15 @@ export class ContinuousModeService {
     if (!event) return
     if (!rec) {
       // Track autonomous (non-reviewer) subagents linked via descriptor or header.
-      if (sessionId && !this.reviewOwners.has(sessionId)) {
+      const isPluginReviewer = typeof sessionId === 'string' && (
+        sessionId.startsWith('quality-review-') ||
+        event.data?.provider === REVIEWER_PROVIDER ||
+        this.reviewOwners.has(sessionId)
+      )
+      if (sessionId && !isPluginReviewer) {
         const directParent = event.type === 'subagent/descriptor'
-          ? (event.data?.parentSessionId ?? session?.header?.parentSessionId)
-          : session?.header?.parentSessionId
+          ? (event.data?.parentSessionId ?? event.data?.parentSession ?? session?.header?.parentSessionId ?? session?.header?.parentSession)
+          : (session?.header?.parentSessionId ?? session?.header?.parentSession)
         if (directParent) {
           const rootParent = resolveManagedParent(this.subagentTracker, directParent, id => this.records.has(id))
           if (rootParent) {
@@ -2397,7 +2511,8 @@ export class ContinuousModeService {
         recordUsage(stop.deliveryUsage,event)
         const rt=stop.runtime
         rt.delivery={...stop.deliveryUsage.total}
-        rt.total=rt.work.total+rt.review.total+rt.delivery.total
+        rt.total=(rt.work?.total ?? 0)+(rt.review?.total ?? 0)+(rt.subagent?.total ?? 0)+(rt.delivery?.total ?? 0)
+        rt.credits=Number((((rt.work?.credits ?? 0)+(rt.review?.credits ?? 0)+(rt.subagent?.credits ?? 0)+(rt.delivery?.credits ?? 0))).toFixed(6))
         if(event.type==='turn/end') delete stop.deliveryUsage
       }
       return
@@ -2405,10 +2520,14 @@ export class ContinuousModeService {
     // Register child subagents advertised in the parent session catalog.
     if (event.type === 'subagent/catalog') {
       for (const child of catalogChildIds(event)) {
-        if (!this.reviewOwners.has(child.id)) {
+        if (!this.reviewOwners.has(child.id) && !child.id.startsWith('quality-review-')) {
           linkSubagent(this.subagentTracker, child.id, sessionId, { label: child.label, active: false })
         }
       }
+    }
+    if (event.type === 'model/selection' || event.type === 'step/end') {
+      const liveAgent = this.agents.get(sessionId)
+      if (liveAgent) void this.ensureContextWindow(liveAgent, rec)
     }
     // Auto-resume runtime stalls when woken by a human turn or background subagent reply.
     if (rec.suspended && shouldAutoResumeOnEvent(rec, event)) {
@@ -3002,6 +3121,7 @@ export class ContinuousModeService {
         throw new HttpError(500, errorText(error))
       }
       await this.enqueueReconcile(agent)
+      void this.ensureContextWindow(agent, rec)
       return this.status(sessionId)
     }
 

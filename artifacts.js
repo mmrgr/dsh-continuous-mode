@@ -67,6 +67,30 @@ export function checkArtifacts(state, verify=false, resample=false) {
     const prior = c.versions.get(path)
     const current = version(c.cwd,path,prior,verify)
     if (!current || (current === prior && write === prior.write)) continue
+    if (current.stamp === 'missing' && prior && prior.stamp && prior.stamp !== 'missing') {
+      // A previously real file that no longer exists on disk (e.g. cleaned
+      // up helper scripts) must never remain locked in dirty / re-dirtied.
+      if (c.dirty.has(path)) {
+        c.dirty.delete(path)
+        if (!c.dirty.size) c.uncheckedWrites = 0
+      }
+      c.artifacts.delete(path)
+      if (c.uncertainPaths?.has(path)) {
+        c.uncertainPaths.delete(path)
+        c.unknownWrite = c.uncertainPaths.size > 0
+      }
+      if (c.fullReads) delete c.fullReads[path]
+      if (c.blockerStreaks) {
+        for (const [k, v] of Object.entries(c.blockerStreaks)) {
+          if ((v.kind === 'dirty' || v.kind === 'unknown-write') && v.target === path) {
+            delete c.blockerStreaks[k]
+            if (c.exhaustedBlocker?.key === k) c.exhaustedBlocker = null
+          }
+        }
+      }
+      c.versions.set(path,{ write, content:'missing', stamp:'missing' })
+      continue
+    }
     if (prior && prior.write === write && prior.content !== current?.content) {
       changed.push(path)
       c.dirty.set(path,{step:c.step-1,seq:write})
@@ -77,6 +101,23 @@ export function checkArtifacts(state, verify=false, resample=false) {
       invalidatePaths(c,taskRules(state).graph,[path])
     }
     c.versions.set(path,{ write, content:current?.content, stamp:current?.stamp })
+  }
+  for (const path of [...c.dirty.keys()]) {
+    if (path === '*' || c.changedAt.has(path)) continue
+    const prior = c.versions.get(path)
+    if (!prior || prior.stamp === 'missing') continue
+    const cur = version(c.cwd, path, prior, false, true)
+    if (cur?.stamp === 'missing') {
+      c.dirty.delete(path)
+      c.artifacts.delete(path)
+      if (c.uncertainPaths?.has(path)) {
+        c.uncertainPaths.delete(path)
+        c.unknownWrite = c.uncertainPaths.size > 0
+      }
+      if (c.fullReads) delete c.fullReads[path]
+      if (!c.dirty.size) c.uncheckedWrites = 0
+      c.versions.set(path, { ...prior, content: 'missing', stamp: 'missing' })
+    }
   }
   if (changed.length) resetDiscipline(c)
   c.sampledGeneration = c.generation

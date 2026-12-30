@@ -135,6 +135,23 @@ export function pruneToolOutput(call, obs, rawText, {
 
 // Deterministic Windows PowerShell 5.1 syntax pre-flight.
 // Rejects only 100%-guaranteed parse errors (top-level unquoted && or ||).
+function consumeHereString(cmd, start) {
+  const mark = cmd[start + 1]
+  if (cmd[start] !== '@' || (mark !== "'" && mark !== '"')) return -1
+  const nl = cmd.indexOf('\n', start + 2)
+  if (nl < 0) return -1
+  if (!/^[ \t\r]*$/.test(cmd.slice(start + 2, nl))) return -1
+  const close = mark + '@'
+  let pos = nl + 1
+  while (pos <= cmd.length) {
+    if (cmd.startsWith(close, pos)) return pos + close.length
+    const nextNl = cmd.indexOf('\n', pos)
+    if (nextNl < 0) break
+    pos = nextNl + 1
+  }
+  return cmd.length
+}
+
 export function ps51SyntaxError(name, args, platform = process.platform) {
   if (platform !== 'win32' || !/^pwsh(?:_persistent)?$/i.test(name ?? '')) return null
   const cmd = String(args?.command ?? args?.cmd ?? '')
@@ -145,6 +162,13 @@ export function ps51SyntaxError(name, args, platform = process.platform) {
     if (quote) {
       if (ch === quote) quote = ''
       continue
+    }
+    if (ch === '@' && (cmd[i + 1] === "'" || cmd[i + 1] === '"')) {
+      const end = consumeHereString(cmd, i)
+      if (end > i) {
+        i = end - 1
+        continue
+      }
     }
     if (ch === '"' || ch === "'") {
       quote = ch
